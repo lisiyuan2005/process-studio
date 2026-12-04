@@ -128,6 +128,16 @@ jobs:
           python -m pip install -e ".[render,test]"
           python -m pytest -q
 
+      # The cache above restores desktop/src-tauri/target to save the Rust
+      # build, and with it every installer an earlier run left in
+      # bundle/nsis. Collecting "the first *-setup.exe" then picked a stale
+      # one: from 0.1.6-beta.1 to 0.2.1-beta.3 every release shipped the
+      # very same 0.1.6 installer (one sha256 for all of them), so
+      # installing any of them gave 0.1.6. Only this run's bundle may exist.
+      - name: Clear installers an earlier run left in the cache
+        shell: pwsh
+        run: Remove-Item -Recurse -Force desktop/src-tauri/target/release/bundle -ErrorAction SilentlyContinue
+
       - name: Build the desktop shell
         shell: pwsh
         run: ./scripts/build_desktop.ps1
@@ -144,8 +154,9 @@ jobs:
           Copy-Item $Exe release/ProcessStudio/ProcessStudio.exe
           Copy-Item desktop/src-tauri/resources release/ProcessStudio/resources -Recurse
           New-Item -ItemType Directory -Force -Path release/setup | Out-Null
-          $Setup = Get-ChildItem desktop/src-tauri/target/release/bundle/nsis -Filter "*-setup.exe" | Select-Object -First 1
-          Copy-Item $Setup.FullName release/setup/ProcessStudio-Setup.exe
+          $Setup = @(Get-ChildItem desktop/src-tauri/target/release/bundle/nsis -Filter "*-setup.exe")
+          if ($Setup.Count -ne 1) { throw "Expected one installer from this build, found $($Setup.Count): $($Setup.Name -join ', ')" }
+          Copy-Item $Setup[0].FullName release/setup/ProcessStudio-Setup.exe
 
       - uses: actions/upload-artifact@v4
         with:
@@ -222,6 +233,11 @@ jobs:
           python -m pip install -e ".[render,test,openvdb]"
           python -m pytest -q
 
+      # As on Windows: the cached target directory carries earlier runs'
+      # bundles, and only this run's disk image may be published.
+      - name: Clear bundles an earlier run left in the cache
+        run: rm -rf desktop/src-tauri/target/release/bundle
+
       - name: Build the desktop shell
         run: bash scripts/build_desktop.sh
 
@@ -241,6 +257,8 @@ jobs:
       # otherwise flatten it and lose the executable bit.
       - name: Collect the application
         run: |
+          count=$(ls desktop/src-tauri/target/release/bundle/dmg/*.dmg | wc -l)
+          test "$count" -eq 1 || { echo "expected one disk image from this build, found $count"; exit 1; }
           mkdir -p release
           ditto -c -k --sequesterRsrc --keepParent \
             "desktop/src-tauri/target/release/bundle/macos/${{ env.PRODUCT }}.app" \
