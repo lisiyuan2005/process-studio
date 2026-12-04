@@ -423,6 +423,16 @@ class ProjectRepository:
 
     def _store(self, table: str, row_id: str, name: str, payload: dict[str, Any]) -> None:
         with self.connect() as connection:
+            if table in ("materials", "tools"):
+                # This table is the workspace's copy of the library, which
+                # has already made sure the name is unique there. A row here
+                # under the same name and another id is a copy gone stale
+                # (the library's entry was replaced -- deleted and made
+                # again, renamed in another workspace, or the library
+                # itself started afresh), and the copy's UNIQUE name made
+                # every save, and so every run, fail with "UNIQUE
+                # constraint failed: materials.name". The library wins.
+                connection.execute(f"DELETE FROM {table} WHERE name=? AND id<>?", (name, row_id))
             connection.execute(
                 f"""INSERT INTO {table}(id, name, payload_json) VALUES (?, ?, ?)
                 ON CONFLICT(id) DO UPDATE SET name=excluded.name,

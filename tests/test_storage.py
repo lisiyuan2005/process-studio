@@ -176,3 +176,31 @@ def test_a_result_held_open_is_still_an_error(tmp_path, monkeypatch):
     monkeypatch.setattr(Path, "unlink", held)
     with pytest.raises(PermissionError):
         storage._remove(result, derived=False, patience=0.1)
+
+
+def test_a_stale_copy_of_a_material_does_not_stop_a_save(tmp_path):
+    """The workspace keeps a copy of the library. When the library's entry
+    under a name is replaced by one with another id (deleted and made
+    again, renamed elsewhere, a fresh library), the stale copy used to make
+    every save -- and so every run -- fail with "UNIQUE constraint failed:
+    materials.name"."""
+    import io
+
+    from process_studio.worker.protocol import dispatch
+
+    def call(method, **params):
+        return dispatch({"method": method, "params": params}, io.StringIO())
+
+    root = tmp_path / "ws"
+    document = call("create_workspace", root=str(root), name="Copy")
+    from process_studio.worker.workspace import open_repository
+
+    repository = open_repository(root)
+    with repository.connect() as connection:
+        si = connection.execute("SELECT id, payload_json FROM materials WHERE name='Si'").fetchone()
+        connection.execute("UPDATE materials SET id='stale-si' WHERE id=?", (si[0],))
+    saved = call("save_document", root=str(root), document=document)
+    assert "Si" in {material["name"] for material in saved["materials"]}
+    with repository.connect() as connection:
+        rows = connection.execute("SELECT id FROM materials WHERE name='Si'").fetchall()
+    assert [row[0] for row in rows] == [si[0]]
