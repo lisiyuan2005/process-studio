@@ -65,9 +65,22 @@ function UpdateCheck({
           .filter(Boolean)
           .join(" · ")
       : "";
+  // The updater works after the application has quit, so a failure of it is
+  // only ever seen here, the next time the panel asks.
+  const lastUpdate = state.kind === "done" ? state.info.lastUpdate : undefined;
   return (
     <div className="update-check">
       <span className="version-tag" title="This build">{version}</span>
+      {lastUpdate?.failed && (
+        <span
+          className="update-news update-failed"
+          title={[...lastUpdate.problems, `Log: ${lastUpdate.log}`].join("\n")}
+        >
+          The last update ({lastUpdate.when}) could not replace the application:{" "}
+          {lastUpdate.problems.find((line) => !line.startsWith("FAILED")) ?? lastUpdate.problems[0] ?? "see the log"}.
+          Its log is {lastUpdate.log}.
+        </span>
+      )}
       {state.kind === "installing" ? (
         <span className="update-news">
           <RefreshCw size={11} className="spin" /> {channelName(state.release)} {state.release.version}:{" "}

@@ -332,3 +332,48 @@ def test_housekeeping_clears_a_failed_update_and_a_bundle_moved_aside(tmp_path, 
     assert not old_staging.exists() and new_staging.exists()
     assert not previous.exists() and app.exists()
     assert log.read_text() == ""
+
+
+def test_the_windows_updater_stops_what_still_runs_from_the_application(tmp_path, monkeypatch):
+    """Windows will not replace a file a process has open, and every worker
+    is a python.exe: the updater waits half a minute for anything running
+    from inside the application, then stops it, before it copies."""
+    app = tmp_path / "Process Studio"
+    app.mkdir()
+    (app / "ProcessStudio.exe").write_bytes(b"")
+    staged = tmp_path / "staged" / "unpacked"
+    staged.mkdir(parents=True)
+    monkeypatch.setattr(update.sys, "platform", "win32")
+    command, _ = update.write_updater(app, staged, [11])
+    script = Path(command[-1]).read_text(encoding="utf-8")
+    stop = next(line for line in script.splitlines() if line.startswith("powershell"))
+    assert f"$root = '{app}\\'" in stop
+    assert "Stop-Process" in stop and "AddSeconds(30)" in stop
+    # a batch file eats % and a double quote would end the argument
+    body = stop.split('-Command "', 1)[1].rsplit('" >>', 1)[0]
+    assert "%" not in body and '"' not in body
+    assert script.index("powershell") < script.index("robocopy")
+
+
+def test_the_last_update_s_failure_is_read_back(tmp_path):
+    """The updater runs after the application has quit; its log is how the
+    next start learns that it failed, and why."""
+    app = tmp_path / "Process Studio"
+    app.mkdir()
+    log = tmp_path / "process-studio-update.log"
+    assert update.last_update(app) is None
+    log.write_text(
+        "\n==== Mon 12/01/2026 10:00:00.00\n  application: x\n  updated\n"
+        "\n==== Thu 12/04/2026  9:12:03.51\n  application: x\n"
+        "  stopping 4242 C:\\Process Studio\\resources\\python\\python.exe\n"
+        "\t2026/12/04 09:12:40 ERROR 32 (0x00000020) Copying File python312.dll\n"
+        "  FAILED: could not write into x.\n",
+        encoding="utf-8",
+    )
+    report = update.last_update(app)
+    assert report["failed"] is True and report["ok"] is False
+    assert report["when"].startswith("Thu 12/04/2026")
+    assert any("ERROR 32" in line and "python312.dll" in line for line in report["problems"])
+    assert any(line.startswith("stopping 4242") for line in report["problems"])
+    log.write_text(log.read_text() + "\n==== Thu 12/04/2026 10:00:00.00\n  updated\n", encoding="utf-8")
+    assert update.last_update(app)["ok"] is True

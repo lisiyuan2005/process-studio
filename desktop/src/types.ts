@@ -245,6 +245,8 @@ export interface UpdateInfo {
   currentChannel: "stable" | "beta";
   stable: ReleaseInfo | null;
   beta: ReleaseInfo | null;
+  /** What the updater logged the last time it ran, when it has. */
+  lastUpdate?: { log: string; when: string; ok: boolean; failed: boolean; problems: string[] } | null;
 }
 
 /** One command line run inside the worker, as the CLI would have run it. */

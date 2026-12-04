@@ -221,7 +221,46 @@ def check_update() -> dict[str, Any]:
     found = describe_releases(releases)
     if found["stable"] is None and found["beta"] is None:
         raise WorkerError("No release has been published yet.")
+    found["lastUpdate"] = last_update()
     return found
+
+
+def last_update(app: Path | None = None) -> dict[str, Any] | None:
+    """What the updater wrote the last time it ran, or None.
+
+    The updater runs after the application has quit, so when it fails --
+    a file it cannot replace, a folder it cannot write -- nobody is there
+    to see it, and the next start looks like an update that silently did
+    nothing. Its log says what happened; this reads the last run of it so
+    the update panel can say so too.
+    """
+    app = app if app is not None else application_root()
+    if app is None:
+        return None
+    log = app.parent / "process-studio-update.log"
+    try:
+        text = log.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    if "====" not in text:
+        return None
+    section = text.rsplit("====", 1)[1]
+    lines = [line.strip() for line in section.splitlines() if line.strip()]
+    if not lines:
+        return None
+    failed = any(line.startswith("FAILED") for line in lines)
+    problems = [
+        line for line in lines
+        # robocopy puts a timestamp before its ERROR lines
+        if line.startswith("FAILED") or " ERROR " in f" {line} " or "still running" in line or "stopping" in line
+    ]
+    return {
+        "log": str(log),
+        "when": lines[0],
+        "ok": "updated" in lines and not failed,
+        "failed": failed,
+        "problems": problems[-8:],
+    }
 
 
 def open_url(url: Any) -> dict[str, Any]:
@@ -350,6 +389,34 @@ def updater_environment(environ: Mapping[str, str] | None = None) -> dict[str, s
     return clean
 
 
+def _stop_stragglers(app: Path, log: Path) -> str:
+    """A batch line that waits up to 30 s for every process whose program
+    lies inside ``app`` to end, and stops those that do not.
+
+    PowerShell rather than a batch loop: only it can ask for a process's
+    path (tasklist knows names, and every worker is a python.exe). It is
+    run as a command, which no execution policy restricts. The script has
+    no ``%`` (a batch file would eat it) and no double quote.
+    """
+    root = str(app).rstrip("\\") + "\\"
+    quoted = root.replace("'", "''")
+    command = " ".join([
+        f"$root = '{quoted}';",
+        "$deadline = (Get-Date).AddSeconds(30);",
+        "do {",
+        "$left = @(Get-CimInstance Win32_Process | Where-Object {",
+        "$_.ExecutablePath -and $_.ExecutablePath.StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase) });",
+        "if ($left.Count -eq 0) { break };",
+        "Start-Sleep -Milliseconds 500",
+        "} while ((Get-Date) -lt $deadline);",
+        "foreach ($p in $left) {",
+        "'  stopping ' + $p.ProcessId + ' ' + $p.ExecutablePath;",
+        "Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue",
+        "}",
+    ])
+    return f'powershell -NoProfile -NonInteractive -Command "{command}" >> "{log}" 2>&1'
+
+
 def write_updater(app: Path, staged: Path, wait_for: list[int]) -> tuple[list[str], Path]:
     """The script that swaps the application once it has quit; returns its command and log.
 
@@ -390,6 +457,13 @@ def write_updater(app: Path, staged: Path, wait_for: list[int]) -> tuple[list[st
                 f'echo   application: "{app}" >> "{log}"',
                 f'echo   new version: "{staged}" >> "{log}"',
                 waits,
+                # Anything else still running from inside the application
+                # holds its files open, and Windows will not replace an open
+                # file: another window's worker, a mesh-pool child that
+                # outlived its worker, a terminal started from the CLI
+                # panel. They get half a minute to go, then are stopped;
+                # left alone, the copy fails on every file they hold.
+                _stop_stragglers(app, log),
                 "ping -n 3 127.0.0.1 >NUL",
                 # `resources` is mirrored rather than merged: it belongs
                 # wholly to the application and its layout changes between
